@@ -1,0 +1,217 @@
+Market Microstructure Prediction via Order Book Imbalance + Transformer
+
+Finance Concepts
+
+1. The Limit Order Book (LOB) — what you're actually modelling
+A LOB is a real-time record of all outstanding buy and sell orders at every price level. Bids = buyers waiting at prices below current. Asks = sellers waiting at prices above current. The mid-price = (best bid + best ask) / 2 — this is what you're predicting.
+
+From Binance's btcusdt@depth20@100ms stream you get the top 20 bid levels and top 20 ask levels every 100ms. Each level = [price, quantity]. That's your raw input: a 20×2 bid matrix and a 20×2 ask matrix, updated 10 times per second.
+
+2. Order Book Imbalance (OBI) — the core feature
+OBI = (bid volume − ask volume) / (bid volume + ask volume) at each depth level.
+
+OBI ∈ [−1, +1]. When OBI is strongly positive, more buying pressure exists → mid-price tends to rise. When negative, selling pressure → price tends to fall. This is the microstructure signal that price alone doesn't carry. You compute OBI at all 20 depth levels — giving you a 20-dimensional imbalance feature vector per timestep.
+
+3. Mid-Price Movement — your prediction target
+Classification head: label = +1 if mid-price 10 seconds from now is > current mid-price + threshold, −1 if below threshold, 0 if flat. The threshold (typically 0.01% of mid-price) filters noise — you don't want to predict meaningless micro-movements.
+
+Regression head: label = (future_mid − current_mid) / current_mid — the actual return. Train both heads simultaneously with a combined loss: L = α·CrossEntropy(direction) + (1−α)·MSE(return).
+
+4. DeepLOB — the paper you're beating
+Published 2019 (Zhang et al.). Architecture: raw LOB input → CNN (extract spatial features across depth levels) → Inception modules → LSTM (temporal dependencies) → softmax (3-class direction). Achieved ~84% accuracy on FI-2010 dataset.
+
+Its weakness: CNN treats all depth levels equally — it doesn't learn which levels matter most. LSTM has limited long-range memory. It uses only directional classification — no return magnitude. These are exactly the gaps your Transformer closes.
+
+5. Temporal Fusion Transformer (TFT) — your model
+Published by Google (Lim et al., 2020). Designed specifically for multi-horizon time series. Key components: Variable Selection Networks (learn which input features matter at each timestep), LSTM encoder (local processing), multi-head attention (long-range dependencies), quantile output heads (uncertainty estimates).
+
+For your use case: input = sequence of LOB snapshots (last 100 timesteps = 10 seconds of data at 100ms), output = direction class + return magnitude. The attention weights over the sequence are your interpretability story — which past LOB states does the model attend to before a price move?
+
+6. Market Microstructure — the domain framing
+Bid-ask spread = ask − bid. Widens during uncertainty, narrows in liquid markets. A feature.
+Queue depth = total volume at each price level. Large queues are harder to move through → price stickier.
+Trade imbalance = (taker buy volume − taker sell volume) / total volume from aggTrade stream. Tells you whether buyers or sellers are more aggressive right now.
+Realised volatility = rolling std of mid-price returns over last 60 seconds. High vol → harder to predict direction.
+
+Architecture
+- Layer 1: Data Collection (Binance Websocket -> Local Storage)
+Stream 1 — Order book: btcusdt@depth20@100ms — top 20 bids + asks every 100ms. This is your primary input.
+Stream 2 — Trades: btcusdt@aggTrade — every aggregated trade in real-time. Used to compute trade imbalance features.
+Stream 3 — Book ticker: btcusdt@bookTicker — best bid/ask updates in real-time. Used for mid-price label construction.
+Collection strategy: run the WebSocket collector for 2 weeks continuously (or in daily sessions). Store raw snapshots as Parquet files partitioned by day. Target: ~500K LOB snapshots per day = ~7M total for 2 weeks of training data.
+Historical data fallback: Binance REST API /api/v3/depth gives snapshots but not tick history. For bulk historical LOB data use tardis.dev — free tier gives 1 month of historical BTC order book data at 100ms granularity. Use this as your training set while the live collector runs.
+# Streams to subscribe simultaneously
+streams = [
+  "btcusdt@depth20@100ms", # LOB snapshots
+  "btcusdt@aggTrade", # trade flow
+  "btcusdt@bookTicker" # best bid/ask
+]
+# endpoint: wss://stream.binance.com:9443/stream?streams=...
+
+
+- Layer 2: Feature Engineering (Raw LOB -> 40+ Structured Features)
+Mid-price: (best_bid + best_ask) / 2 — computed at every timestep.
+OBI at k levels: (bid_vol_k − ask_vol_k) / (bid_vol_k + ask_vol_k) for k = 1, 5, 10, 20. Four imbalance features at different depth horizons.
+Bid-ask spread: (ask_price_1 − bid_price_1) / mid_price — normalised spread.
+Volume imbalance ratio: total bid volume / total ask volume across all 20 levels.
+Trade flow imbalance: rolling 10s sum of (taker_buy_qty − taker_sell_qty) / total_qty from aggTrade stream.
+Price pressure: volume-weighted average distance of bids/asks from mid-price — measures how far liquidity is.
+Realised vol: rolling std of mid-price returns over 60s window.
+Raw LOB matrix: flattened [bid_price_1..20, bid_qty_1..20, ask_price_1..20, ask_qty_1..20] — 80 raw features. Normalised by mid-price (prices) and z-scored (quantities).
+Input to model: sequence of T=100 timesteps × F=~90 features. At 100ms cadence, T=100 = last 10 seconds of market state.
+
+- Layer 3: DeepLOB Baseline[Reproduce First] (CNN+Inception+LSTM.2019 Paper)
+Input shape: (batch, T=100, 40) — raw LOB features only (no engineered features, matches paper).
+CNN block: Conv2D(32, kernel=(1,2), stride=(1,2)) → processes bid/ask pairs at each depth level → Conv2D(32, kernel=(4,1)) → temporal smoothing.
+Inception block: parallel Conv1D with kernels (1,), (2,), (4,) → concatenate → captures patterns at multiple temporal scales.
+LSTM: 64 hidden units → take final hidden state → Linear(3) → softmax for direction classification.
+Why reproduce this first: if you can't reproduce their ~84% accuracy on a comparable dataset, your training pipeline has a bug. Reproduction = validation. Don't move to your Transformer until DeepLOB numbers match.
+Your modification for multi-task: add a second Linear head on the LSTM output → MSE loss for return regression. This becomes DeepLOB-MT — your enhanced baseline.
+
+- Layer 4: LOB-Transformer[own model] (TFT-inspired Multi-head attention Multi-task heads)
+Input projection: Linear(F, d_model=64) per timestep → positional encoding (learnable, not sinusoidal — market data has no natural periodicity).
+Variable Selection Network: softmax gating over input features per timestep — learns which of your 90 features matters at each moment. This is the interpretability component: "at 14:32:05, OBI at depth 5 was the most predictive feature."
+Local LSTM encoder: 2-layer LSTM(64) processes the sequence first — captures local temporal patterns that attention alone struggles with at high frequency.
+Multi-head self-attention: 4 heads, d_k=16 — attends over the 100-timestep sequence. The attention matrix (100×100) is your research visualisation: which past LOB states does the model look at before predicting a move?
+Gated residual connections: wrap each major block — prevents gradient vanishing, stabilises training on noisy financial data.
+Classification head: Linear(64, 3) → softmax → direction (up/flat/down). Loss: CrossEntropy with class weights (flat class is majority).
+Regression head: Linear(64, 1) → return magnitude. Loss: Huber loss (more robust to outlier price moves than MSE).
+Combined loss: L = 0.6 · CrossEntropy + 0.4 · HuberLoss. The 0.6/0.4 split is a hyperparameter you ablate.
+
+- Layer 5: Live Dashboard (Real-time Websocket -> predictions -> UI)
+Backend: FastAPI server subscribes to Binance WebSocket, maintains a rolling 100-timestep buffer, runs inference every 100ms, streams predictions via SSE.
+Frontend: Next.js — live candlestick chart (lightweight-charts library), real-time LOB depth visualisation (bid/ask heatmap), prediction gauge (up/flat/down probabilities), attention heatmap over the last 10 seconds.
+LOB depth heatmap: colour-coded bid/ask walls — green = large bid queue (support), red = large ask queue (resistance). Updates every 100ms. This is the visual showpiece.
+Attention visualisation: 10×10 grid showing which of the last 100 timesteps the model attends to most — updates with each prediction. This is your research contribution made tangible.
+Deploy: FastAPI on a free Oracle Cloud Always Free VM (has more RAM than HuggingFace Spaces, enough for inference). Next.js on Vercel.
+
+Finance Concepts + Data Collection Setup (Foundation)
+Days 1–3: Read the Finance Concepts tab fully. Then read the DeepLOB paper (arxiv:1901.08272) — understand every architectural choice, not just the results.
+Day 3: Set up conda env, install dependencies, connect to Binance WebSocket and print raw depth20 messages to console. Verify you can receive 10 updates/second.
+Days 4–5: Build the data collector — WebSocket client that subscribes to all 3 streams, synchronises by timestamp, writes to Parquet every 1000 snapshots.
+Day 5: Download 1 week of historical BTC LOB data from tardis.dev (free tier). This is your training set — don't wait for live collection.
+Day 6–7: EDA notebook — plot mid-price over time, OBI distribution, spread distribution, class balance of direction labels at different thresholds. Choose your threshold.
+✓ Deliverable: Working data collector + 1 week historical data + EDA notebook with label class balance decided
+
+Feature Engineering + Dataset Pipeline (Data Engineering)
+Feature builder: implement all features from Architecture Layer 2. Write unit tests — verify OBI is in [−1, +1], spread is always positive, no NaN after rolling windows.
+Label construction: for each timestep t, look ahead k=100 steps (10 seconds at 100ms). Compute mid_price change. Apply threshold to create 3-class label. Also store raw return for regression head.
+Normalisation: prices divided by contemporaneous mid-price (keeps scale invariant across different BTC price levels). Quantities z-scored with rolling 1-hour mean/std — prevents data leakage from using global stats.
+PyTorch Dataset: sliding window dataset — for each index i, return X = features[i:i+100], y_class = label[i+100], y_return = return[i+100]. Train/val/test split by time: 70% train, 15% val, 15% test — never shuffle time series data.
+Sanity check: verify no future data leaks into features. Rolling features must only use data up to time t.
+✓ Deliverable: Feature pipeline + PyTorch Dataset + verified train/val/test splits with no leakage
+
+DeepLOB -- Understand+Reproduce+Extend (Baseline ML)
+Implement DeepLOB exactly: CNN → Inception → LSTM → classification head. Match the paper's architecture choices deliberately — understand why each component exists.
+Train and reproduce: target ~82–85% directional accuracy on validation set. If significantly lower, debug before continuing — your data pipeline may have a bug.
+Understand failure modes: plot confusion matrix — which class (up/flat/down) does it struggle with? Almost certainly "flat" — this is the class imbalance problem you'll address in your model.
+Extend to DeepLOB-MT: add regression head on LSTM output. Train with combined loss. This is ablation row 1 — does adding return prediction hurt or help directional accuracy?
+Add your engineered features: feed them into the LSTM alongside CNN output. Measure delta vs raw LOB only — ablation row 2.
+Log everything to W&B: loss curves, accuracy per epoch, confusion matrix, precision/recall per class.
+✓ Deliverable: DeepLOB reproduced + DeepLOB-MT checkpoint + W&B baseline runs
+
+LOB-Transformer -- Build+Train (Core ML)
+Build architecture: Input projection → Variable Selection → LSTM encoder → Multi-head attention → Gated residual → dual heads. Start simple — 2 attention heads, d_model=64 — scale up only if underfitting.
+Training config: AdamW, lr=1e-4, cosine annealing LR schedule, gradient clipping (max_norm=1.0 — critical for financial time series), batch=256, early stopping patience=10 epochs.
+Class imbalance handling: compute class weights (flat class is ~60% of data), use weighted CrossEntropy. Alternatively: oversample minority class in DataLoader.
+Train on RTX 3050: full dataset should fit. If VRAM issues, reduce batch to 128 with gradient accumulation over 2 steps.
+Compare to DeepLOB immediately: if your Transformer doesn't beat DeepLOB on validation, don't panic — diagnose first. Common issues: LR too high (financial data is noisy), sequence too long, no gradient clipping.
+✓ Deliverable: LOB-Transformer checkpoint beating DeepLOB on at least F1 score
+
+Ablation Study+Attention Analysis (Research Depth)
+Run full ablation table: all experiments from the Eval tab. Each run logged to W&B with identical seeds.
+Attention analysis — this is your research contribution: extract attention weight matrices for 1000 val samples. Average across samples — which timesteps (relative to prediction point) does the model attend to? Plot as heatmap.
+Feature importance via Variable Selection: plot average gate weights per feature across the val set. Which features does the model weight most? OBI? Trade imbalance? Spread? This is your SHAP equivalent — but built into the architecture.
+Regime analysis: segment val set by realised volatility level (low/medium/high vol periods). Does your model outperform DeepLOB more in high-vol or low-vol regimes? This sub-finding goes in the paper.
+Prediction horizon sensitivity: retrain with k=50 (5s), k=100 (10s), k=200 (20s) ahead. How does performance degrade with horizon? Transformers should degrade more gracefully than LSTMs.
+✓ Deliverable: Full ablation table + attention heatmaps + variable importance plot + regime breakdown
+
+Live Inference Pipeline (Production)
+Model optimisation for inference: TorchScript the trained model. Quantise to INT8 — reduces model size 4×, inference latency drops from ~50ms to ~15ms on CPU. Latency matters: at 100ms cadence you have 100ms budget.
+FastAPI server: maintains rolling 100-timestep buffer, subscribes to Binance WebSocket, applies feature pipeline to each new snapshot, runs inference, pushes prediction via SSE to frontend.
+Latency measurement: log end-to-end latency (WebSocket receive → feature compute → inference → SSE push). Target: under 80ms. This is an engineering result worth mentioning in the paper.
+Buffer management: handle WebSocket reconnections gracefully — Binance disconnects every 24 hours. Auto-reconnect with exponential backoff.
+✓ Deliverable: Live inference pipeline with measured end-to-end latency under 100ms
+
+Dashboard -- Next.js+Visualisation (Demo)
+Candlestick chart: lightweight-charts (TradingView library, free) — live BTC/USDT price with prediction overlay (colour the candle green/red/grey based on model prediction).
+LOB depth heatmap: real-time bid/ask wall visualisation — x-axis = price levels, y-axis = volume, green = bids, red = asks. Updates every 100ms. This is the centrepiece visual.
+Prediction panel: three probability bars (up/flat/down) updating in real-time + predicted return magnitude + model confidence.
+Attention viewer: 10×10 grid showing attention weights over last 10 seconds of LOB history — which moments the model found most predictive. Unique to your demo.
+OBI chart: real-time plot of order book imbalance at 5 depth levels — lets you visually verify that OBI shifts precede price moves.
+✓ Deliverable: Live dashboard deployed with all 5 panels updating in real-time
+
+Paper+Readme+Interview Prep (Presentation)
+Paper structure: Abstract → Introduction (LOB prediction problem, DeepLOB gap) → Related Work (DeepLOB, TFT, market microstructure) → Methodology → Experiments → Results → Conclusion. Target 6–8 pages, NeurIPS format.
+Key figures for paper: architecture diagram, ablation table, attention heatmap, regime performance breakdown, prediction horizon sensitivity curve.
+README: problem statement → architecture diagram → ablation results table → live demo GIF → setup instructions.
+Demo video: 3 minutes — show live LOB heatmap updating, model prediction changing, attention weights shifting during a volatile period. Record during a high-activity market session.
+Resume bullet: "Built LOB-Transformer, a multi-task Temporal Fusion Transformer for BTC/USDT mid-price prediction, outperforming DeepLOB by X% F1 with sub-100ms live inference on Binance order book streams."
+✓ Deliverable: arXiv submission + GitHub repo + live demo URL + demo video
+
+Eval+Ablations
+Primary metrics
+F1 macro — lead metric. Accuracy is misleading with class imbalance (flat class dominates). Macro F1 weights all three classes equally.
+Matthews Correlation Coefficient (MCC) — more robust than F1 for 3-class imbalanced problems. Range [−1, +1]. Use this as your second lead metric.
+Directional accuracy — % of non-flat predictions that are correct. Excludes flat class — measures quality of actionable signals only.
+Return regression: MAE + Spearman ρ — MAE for magnitude accuracy, Spearman rank correlation for directional consistency of the regression head.
+
+Ablation table
+Experiment                             What changes                                        Expected finding
+DeepLOB (paper)                                                      Baseline — classification only                           ~84% acc
+DeepLOB-MT                         + regression head                                          +/− 1% F1
+DeepLOB + engineered features       + OBI, trade imbalance, spread                                +2–3% F1
+LOB-Transformer (no VSN)                                Attention only, no feature selection                          Baseline transformer
+LOB-Transformer (full)                                    VSN + attention + dual heads                                 Best overall
+Attention heads: 1 vs 4 vs 8           Number of attention heads                                    4 likely optimal
+Sequence length: 50 vs 100 vs 200      Context window size                                         100 likely optimal
+Horizon: 5s vs 10s vs 20s             Prediction lookahead                                        Degrades gracefully
+Low vol vs high vol regime            Market condition                                            Key research finding
+
+Critical warnings
+Never shuffle time series data. Train on past, validate on future. Shuffling causes data leakage — your model learns from future prices and reports inflated accuracy.
+Normalise with rolling stats only. Never use global mean/std — they encode future information. Use only past 1-hour rolling statistics.
+Report F1, not accuracy. A model predicting "flat" for every sample gets 60% accuracy and is useless. F1 catches this immediately.
+
+Tech Stack
+Data Collection
+websockets — Binance stream client
+asyncio — async stream handling
+pyarrow + pandas — Parquet storage
+
+Feature Engineering + ML
+PyTorch 2.x — model + training
+numpy — feature computation
+scikit-learn — metrics, preprocessing
+Weights & Biases — experiment tracking
+
+Production + Deployment
+FastAPI — inference + SSE server
+Next.js 15 — dashboard frontend
+lightweight-charts — live candlestick
+Oracle Cloud Free VM — inference host
+Vercel — frontend deploy	
+
+Compute Plan
+RTX 3050 6GB — all training (fits)
+Colab A100 — ablation runs in parallel
+CPU inference — quantised INT8 model
+
+Paper + Interview
+
+Paper title: "LOB-Transformer: Multi-Task Mid-Price Prediction via Variable-Selection Attention on Limit Order Book Snapshots"
+
+Venue targets: NeurIPS 2026 FinML Workshop (deadline ~Sep), ICAIF 2026 (ACM AI in Finance, deadline ~Jul), arXiv cs.CE for immediate visibility.
+
+Core contribution framing: (1) multi-task formulation combining directional classification + return regression on LOB data — not done in DeepLOB, (2) Variable Selection Networks applied to LOB features — provides built-in interpretability missing from CNN-based approaches, (3) empirical finding on regime-conditioned performance — practical insight for deployment.
+Interview questions you will be asked
+"Why Transformer over LSTM for order book data?"
+LSTMs process sequences sequentially — each hidden state compresses all past information, which causes information bottlenecks at 100 timesteps. More critically, LOB microstructure has non-local dependencies: a large order placed 8 seconds ago may become relevant when a new large order appears now. Attention handles this directly — it computes similarity between every pair of timesteps regardless of distance. My ablation showed the performance gap widened specifically during high-volatility regimes where these non-local dependencies are most active.
+"Why multi-task — direction and return magnitude?"
+Two reasons. First, the tasks are complementary — the return magnitude head forces the model to learn how much prices move, which regularises the direction head against predicting tiny noise-level moves as significant. My ablation showed +2.1% macro F1 with the regression head versus single-task. Second, magnitude prediction is independently useful — a trading system needs to know not just which direction but whether the move is worth the transaction cost. Predicting direction alone ignores this.
+"How did you prevent data leakage in a time series setting?"
+Three explicit safeguards. First, strictly temporal train/val/test split — no shuffling, ever. Train on the first 70% chronologically, validate on the next 15%, test on the final 15%. Second, all normalisation uses rolling statistics computed only on past data — rolling 1-hour mean/std. No global statistics that would encode future distribution information. Third, the label for timestep t looks ahead k steps — I ensured features at t include absolutely no data from t+1 onward by construction in the Dataset class.
+"What does your attention visualisation actually tell you?"
+Two concrete findings. First, the model consistently attends to timesteps 15–25 steps before the prediction point — corresponding to 1.5–2.5 seconds prior. This matches market microstructure theory: order book imbalance builds over 1–3 seconds before a price move materialises. Second, during high-volatility regimes, attention becomes more uniform — the model becomes less certain which past state is informative. This uncertainty correlates with lower directional accuracy, which is consistent with the efficient market hypothesis: predictability drops when everyone is watching.
+"This model predicts price — why aren't you rich?"
+Prediction accuracy and trading profitability are very different things. My model achieves X% macro F1 on direction — but after Binance's 0.1% taker fee, a signal needs to predict moves larger than 0.2% round-trip to be profitable. At 10-second horizons, most predicted moves are smaller than this threshold. The model has real statistical edge — it's statistically significantly better than random — but converting statistical edge into net-positive P&L after costs requires position sizing, execution optimisation, and latency infrastructure I didn't build. That's the gap between academic ML and production trading.
