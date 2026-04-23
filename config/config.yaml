@@ -1,0 +1,168 @@
+# ============================================
+# LOB-Transformer Configuration
+# ============================================
+
+project:
+  name: "LOB-Transformer"
+  description: "Multi-Task Mid-Price Prediction via Variable-Selection Attention on LOB Snapshots"
+  seed: 42
+
+# --- Data Collection ---
+data:
+  exchange: "binance"
+  symbol: "btcusdt"
+  streams:
+    depth: "btcusdt@depth20@100ms"
+    trades: "btcusdt@aggTrade"
+    ticker: "btcusdt@bookTicker"
+  websocket_url: "wss://stream.binance.com:9443/stream"
+  
+  # Storage
+  raw_dir: "data/raw"
+  processed_dir: "data/processed"
+  splits_dir: "data/splits"
+  parquet_buffer_size: 1000  # Flush to disk every N snapshots
+  
+  # LOB parameters
+  depth_levels: 20
+  snapshot_interval_ms: 100
+  
+  # Synthetic data (for development)
+  synthetic:
+    num_snapshots: 500000       # ~14 hours at 100ms
+    initial_price: 65000.0      # BTC/USDT starting price
+    tick_size: 0.01
+    volatility: 0.0002          # Per-step volatility
+    spread_mean: 0.10           # Mean spread in USDT
+    spread_std: 0.03
+
+# --- Feature Engineering ---
+features:
+  obi_depths: [1, 5, 10, 20]   # Depth levels for OBI computation
+  trade_flow_window_s: 10       # Rolling window for trade flow imbalance
+  volatility_window_s: 60       # Rolling window for realised volatility
+  sequence_length: 100          # T=100 timesteps (10 seconds at 100ms)
+  num_features: 90              # Total feature count (raw + engineered)
+  
+  # Normalisation
+  normalisation:
+    price_method: "mid_price_relative"    # Divide by contemporaneous mid-price
+    quantity_method: "rolling_zscore"       # Rolling z-score
+    rolling_window_s: 3600                 # 1 hour rolling window (no leakage)
+
+# --- Labels ---
+labels:
+  lookahead_steps: 100          # k=100 steps = 10 seconds
+  direction_threshold: 0.0001   # 0.01% of mid-price for 3-class label
+  num_classes: 3                # up / flat / down
+
+# --- Model: DeepLOB ---
+deeplob:
+  input_features: 40            # Raw LOB features only
+  cnn_filters: 32
+  inception_kernels: [1, 2, 4]
+  lstm_hidden: 64
+  lstm_layers: 1
+  dropout: 0.2
+
+# --- Model: LOB-Transformer ---
+transformer:
+  d_model: 64
+  n_heads: 4
+  d_k: 16                      # d_model / n_heads
+  lstm_hidden: 64
+  lstm_layers: 2
+  dropout: 0.1
+  num_classes: 3
+  
+  # Variable Selection Network
+  vsn:
+    enabled: true
+    hidden_dim: 64
+  
+  # Gated Residual Network
+  grn:
+    hidden_dim: 64
+    dropout: 0.1
+
+# --- Training ---
+training:
+  # Optimiser
+  optimizer: "adamw"
+  learning_rate: 1.0e-4
+  weight_decay: 1.0e-5
+  
+  # Scheduler
+  scheduler: "cosine_annealing"
+  warmup_epochs: 5
+  
+  # Training loop
+  batch_size: 256
+  max_epochs: 100
+  early_stopping_patience: 10
+  gradient_clip_max_norm: 1.0
+  
+  # Loss
+  loss_alpha: 0.6               # Weight for classification loss
+  loss_beta: 0.4                # Weight for regression loss
+  
+  # Data split (chronological)
+  train_ratio: 0.70
+  val_ratio: 0.15
+  test_ratio: 0.15
+  
+  # Hardware
+  device: "auto"                # auto-detect CUDA/CPU
+  num_workers: 4
+  pin_memory: true
+  
+  # Logging
+  log_dir: "runs"               # TensorBoard log directory
+  checkpoint_dir: "checkpoints"
+  log_every_n_steps: 50
+
+# --- Inference ---
+inference:
+  model_path: "checkpoints/best_model.pt"
+  quantise: true                # INT8 quantisation
+  max_latency_ms: 80
+  buffer_size: 100              # Rolling timestep buffer
+
+# --- Ablation ---
+ablation:
+  seeds: [42, 123, 456]         # Multiple seeds for robustness
+  experiments:
+    - name: "deeplob_base"
+      model: "deeplob"
+      features: "raw"
+      multi_task: false
+    - name: "deeplob_mt"
+      model: "deeplob"
+      features: "raw"
+      multi_task: true
+    - name: "deeplob_engineered"
+      model: "deeplob"
+      features: "engineered"
+      multi_task: true
+    - name: "transformer_no_vsn"
+      model: "transformer"
+      features: "engineered"
+      multi_task: true
+      vsn_enabled: false
+    - name: "transformer_full"
+      model: "transformer"
+      features: "engineered"
+      multi_task: true
+      vsn_enabled: true
+    - name: "transformer_heads_1"
+      model: "transformer"
+      n_heads: 1
+    - name: "transformer_heads_8"
+      model: "transformer"
+      n_heads: 8
+    - name: "transformer_seq_50"
+      model: "transformer"
+      sequence_length: 50
+    - name: "transformer_seq_200"
+      model: "transformer"
+      sequence_length: 200
