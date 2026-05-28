@@ -155,19 +155,33 @@ def build_dataloaders(
     batch_size: int = 256,
     num_workers: int = 4,
     pin_memory: bool = True,
+    persistent_workers: bool = False,
+    prefetch_factor: int | None = 2,
 ) -> tuple[DataLoader, DataLoader, DataLoader]:
-    """Create DataLoaders with appropriate settings.
-    
+    """Create GPU-optimised DataLoaders.
+
     NOTE: shuffle=True ONLY for training. Val/test are NEVER shuffled.
     Shuffling the training set is safe because we've already split temporally —
     within the training split, order doesn't matter for SGD convergence.
+
+    Args:
+        persistent_workers: Keep worker processes alive between epochs to
+            avoid the ~5s spawn overhead per epoch. Requires num_workers > 0.
+        prefetch_factor: Number of batches pre-loaded by each worker in
+            the background while the GPU is executing the current batch.
     """
+    # persistent_workers and prefetch_factor only valid when num_workers > 0
+    pw = persistent_workers and (num_workers > 0)
+    pf = prefetch_factor if num_workers > 0 else None
+
     train_loader = DataLoader(
         train_ds,
         batch_size=batch_size,
         shuffle=True,   # Safe: within temporal split only
         num_workers=num_workers,
         pin_memory=pin_memory,
+        persistent_workers=pw,
+        prefetch_factor=pf,
         drop_last=True,
     )
     val_loader = DataLoader(
@@ -176,6 +190,8 @@ def build_dataloaders(
         shuffle=False,
         num_workers=num_workers,
         pin_memory=pin_memory,
+        persistent_workers=pw,
+        prefetch_factor=pf,
     )
     test_loader = DataLoader(
         test_ds,
@@ -183,6 +199,8 @@ def build_dataloaders(
         shuffle=False,
         num_workers=num_workers,
         pin_memory=pin_memory,
+        persistent_workers=pw,
+        prefetch_factor=pf,
     )
 
     logger.info(

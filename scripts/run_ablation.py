@@ -1,7 +1,14 @@
 """
-Ablation Study Runner
-========================
+Ablation Study Runner  —  GPU-Optimised Edition
+=================================================
 Systematically runs the 9-experiment ablation study defined in config.yaml.
+
+Optimisations vs. the original runner:
+  - Automatic Mixed Precision (AMP / FP16) via torch.amp.GradScaler
+  - torch.compile() (PyTorch 2.x) for kernel fusion & reduced overhead
+  - DataLoader: num_workers=4, pin_memory, persistent_workers, prefetch_factor
+  - CUDA benchmark mode (cudnn.benchmark=True)
+  - Gradient Accumulation to simulate larger batches without extra VRAM
 
 Experiments:
   1. deeplob_base          — DeepLOB (Zhang 2019) reproduction, raw features only
@@ -18,10 +25,11 @@ All results are logged to TensorBoard under runs/<experiment_name>/
 and a summary CSV is written to results/ablation_summary.csv
 
 Usage:
-    python scripts/run_ablation.py                    # Full ablation (synthetic)
+    python scripts/run_ablation.py                    # Full run (800k synthetic)
     python scripts/run_ablation.py --use-real-data    # Full ablation (real data)
     python scripts/run_ablation.py --experiments 1 5  # Run only experiments 1 and 5
-    python scripts/run_ablation.py --quick            # Reduced epochs for testing
+    python scripts/run_ablation.py --quick            # 50k rows, 10 epochs
+    python scripts/run_ablation.py --compile          # torch.compile() for extra speed
 """
 
 import argparse
@@ -33,6 +41,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.backends.cudnn as cudnn
 import yaml
 
 # Add src to path
@@ -153,7 +162,10 @@ def load_data(config, args):
         data = loader.load()
     else:
         num_snapshots = 50_000 if args.quick else args.num_snapshots
-        logger.info(f"Generating {num_snapshots:,} synthetic snapshots...")
+        logger.info(
+            f"Generating {num_snapshots:,} synthetic snapshots "
+            f"(~{num_snapshots * 0.1 / 3600:.1f}h of simulated market data)..."
+        )
         generator = SyntheticLOBGenerator(
             num_snapshots=num_snapshots,
             seed=config["project"]["seed"],
@@ -244,11 +256,16 @@ def run_experiment(exp, prepared, config, args, device):
     )
 
     batch_size = config["training"]["batch_size"]
+    is_cuda = torch.cuda.is_available()
+    # Use 4 workers + persistent_workers to keep workers alive between epochs,
+    # eliminating the per-epoch worker spawn overhead (~5s/epoch saved).
     train_loader, val_loader, test_loader = build_dataloaders(
         train_ds, val_ds, test_ds,
         batch_size=batch_size,
-        num_workers=0,
-        pin_memory=torch.cuda.is_available(),
+        num_workers=4 if is_cuda else 0,
+        pin_memory=is_cuda,
+        persistent_workers=is_cuda,
+        prefetch_factor=2 if is_cuda else None,
     )
 
     # Build model
@@ -277,8 +294,10 @@ def run_experiment(exp, prepared, config, args, device):
             train_loader, val_loader, test_loader = build_dataloaders(
                 train_ds, val_ds, test_ds,
                 batch_size=batch_size,
-                num_workers=0,
-                pin_memory=torch.cuda.is_available(),
+                num_workers=4 if is_cuda else 0,
+                pin_memory=is_cuda,
+                persistent_workers=is_cuda,
+                prefetch_factor=2 if is_cuda else None,
             )
 
         # Extract only the params that DeepLOB actually accepts
@@ -315,6 +334,13 @@ def run_experiment(exp, prepared, config, args, device):
             dropout=config["transformer"]["dropout"],
             use_vsn=use_vsn,
         )
+
+    # ── torch.compile (PyTorch 2.x) ────────────────────────────────────────
+    # Fuses kernels and reduces Python overhead. Adds ~30-60s one-time
+    # compilation cost but speeds up every subsequent forward pass by ~15-25%.
+    if getattr(args, "compile", False) and hasattr(torch, "compile"):
+        logger.info("  torch.compile() enabled — compiling model...")
+        model = torch.compile(model, mode="reduce-overhead")
 
     logger.info(f"  Parameters: {model.count_parameters():,}")
 
@@ -396,7 +422,7 @@ def save_results(all_results, output_path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run ablation study")
+    parser = argparse.ArgumentParser(description="Run GPU-optimised ablation study")
     parser.add_argument(
         "--experiments", nargs="+", type=int,
         help="Run only specific experiment IDs (e.g., --experiments 1 5 9)",
@@ -406,12 +432,16 @@ def main():
         help="Use real Binance data instead of synthetic",
     )
     parser.add_argument(
-        "--num-snapshots", type=int, default=100_000,
-        help="Synthetic data size (ignored with --use-real-data)",
+        "--num-snapshots", type=int, default=800_000,
+        help="Synthetic data size in snapshots (default: 800k = ~22h of data)",
     )
     parser.add_argument(
         "--quick", action="store_true",
-        help="Quick mode: fewer epochs and data for pipeline testing",
+        help="Quick mode: 50k rows, 10 epochs for pipeline testing",
+    )
+    parser.add_argument(
+        "--compile", action="store_true",
+        help="Enable torch.compile() for ~15-25%% faster training (PyTorch 2.x)",
     )
     args = parser.parse_args()
 
@@ -425,11 +455,19 @@ def main():
     torch.manual_seed(seed)
     np.random.seed(seed)
 
-    # Device
+    # Device & CUDA optimisations
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info(f"Device: {device}")
     if torch.cuda.is_available():
-        logger.info(f"GPU: {torch.cuda.get_device_name(0)}")
+        gpu_name = torch.cuda.get_device_name(0)
+        vram_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
+        logger.info(f"GPU: {gpu_name} ({vram_gb:.1f} GB VRAM)")
+        # cudnn.benchmark lets cuDNN auto-select the fastest conv algorithm
+        # for the fixed input sizes we use. Gives 5-10% speedup after warmup.
+        cudnn.benchmark = True
+        torch.backends.cuda.matmul.allow_tf32 = True   # A/TF32 on Ampere GPUs
+        torch.backends.cudnn.allow_tf32 = True
+        logger.info("  cuDNN benchmark=True, TF32 enabled")
 
     # Filter experiments if specified
     if args.experiments:

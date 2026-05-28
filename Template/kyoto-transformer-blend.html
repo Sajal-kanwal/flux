@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LOB-Transformer | Kyoto Minimal Blend</title>
+  <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" crossorigin="anonymous"></script>
+
+  <style>
+    :root {
+      /* Kyoto Minimal Palette */
+      --bg: oklch(96% 0.005 85);
+      --bg-2: oklch(94% 0.006 85);
+      --surface: oklch(98% 0.003 85);
+      --surface-2: oklch(99% 0.001 85);
+      --fg: oklch(22% 0.01 85);
+      --muted: oklch(52% 0.01 85);
+      --quiet: oklch(65% 0.008 85);
+      --border: oklch(88% 0.01 85);
+      
+      /* Accents (Organic) */
+      --jade: oklch(62% 0.12 165);
+      --jade-soft: oklch(62% 0.12 165 / 0.12);
+      --gold: oklch(75% 0.11 82);
+      --gold-soft: oklch(75% 0.11 82 / 0.12);
+      --vermillion: oklch(58% 0.16 32); /* Cinnabar Red */
+      --vermillion-soft: oklch(58% 0.16 32 / 0.12);
+      --ink: oklch(35% 0.04 250);
+      --ink-line: oklch(22% 0.01 85 / 0.06);
+
+      /* Typography */
+      --font-display: 'Iowan Old Style', 'Charter', Georgia, serif;
+      --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      --font-mono: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, monospace;
+      
+      --radius: 3px;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    
+    html {
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-body);
+      text-rendering: optimizeLegibility;
+      font-size: 13px;
+    }
+
+    body {
+      min-width: 1200px;
+      height: 100vh;
+      overflow: hidden;
+      background-image: 
+        linear-gradient(90deg, var(--ink-line) 1px, transparent 1px) 0 0 / 80px 80px,
+        linear-gradient(0deg, var(--ink-line) 1px, transparent 1px) 0 0 / 80px 80px,
+        url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.04'/%3E%3C/svg%3E");
+    }
+
+    .shell {
+      display: grid;
+      grid-template-columns: 280px 1fr;
+      height: 100vh;
+    }
+
+    /* Sidebar - Kyoto Minimalist interpretation */
+    .sidebar {
+      border-right: 1px solid var(--border);
+      background: var(--bg);
+      padding: 32px 24px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 40px;
+    }
+
+    .brand-seal {
+      width: 44px;
+      height: 44px;
+      border: 1px solid var(--vermillion);
+      background: var(--vermillion-soft);
+      display: grid;
+      place-items: center;
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 18px;
+      color: var(--vermillion);
+      position: relative;
+    }
+
+    .brand-seal::after {
+      content: "";
+      position: absolute;
+      inset: 2px;
+      border: 0.5px solid var(--vermillion);
+      opacity: 0.4;
+    }
+
+    .brand h1 {
+      font-family: var(--font-display);
+      font-size: 16px;
+      line-height: 1.2;
+      font-weight: 600;
+    }
+
+    .brand p {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .nav {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .nav-btn {
+      width: 100%;
+      text-align: left;
+      padding: 12px 14px;
+      background: transparent;
+      border: none;
+      border-radius: var(--radius);
+      color: var(--muted);
+      font-family: var(--font-body);
+      font-size: 13px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      transition: all 0.2s ease;
+    }
+
+    .nav-btn:hover {
+      background: var(--surface);
+      color: var(--fg);
+    }
+
+    .nav-btn.active {
+      background: var(--surface);
+      color: var(--fg);
+      box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+      border: 1px solid var(--border);
+    }
+
+    .nav-btn small {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      opacity: 0.5;
+    }
+
+    .sidebar-footer {
+      margin-top: auto;
+      padding-top: 20px;
+    }
+
+    .status-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+    }
+
+    .label { font-family: var(--font-mono); color: var(--quiet); text-transform: uppercase; }
+    .value { font-family: var(--font-mono); color: var(--fg); font-weight: 500; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--jade); display: inline-block; margin-right: 6px; }
+
+    /* Main Area */
+    .main {
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+      overflow-y: auto;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 20px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      backdrop-filter: blur(10px);
+    }
+
+    .eyebrow { font-family: var(--font-mono); font-size: 10px; color: var(--gold); text-transform: uppercase; letter-spacing: 0.1em; }
+    .top-meta { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 6px 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .btn-primary {
+      padding: 8px 16px;
+      background: var(--jade);
+      color: var(--bg);
+      border: none;
+      border-radius: var(--radius);
+      font-family: var(--font-body);
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    /* Panels */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+      position: relative;
+    }
+
+    .panel-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      margin-bottom: 24px;
+    }
+
+    .panel-header h2 { font-family: var(--font-display); font-size: 24px; font-weight: 500; }
+    .panel-header h3 { font-family: var(--font-display); font-size: 16px; color: var(--muted); font-weight: 400; }
+
+    /* Signal Stage - Zen Stamp style */
+    .signal-stage {
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      gap: 40px;
+      align-items: center;
+    }
+
+    .signal-stamp {
+      width: 240px;
+      height: 240px;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      display: grid;
+      place-items: center;
+      position: relative;
+      background: 
+        radial-gradient(circle, var(--jade-soft) 0%, transparent 70%),
+        repeating-radial-gradient(circle, rgba(0,0,0,0.02) 0 1px, transparent 1px 20px);
+    }
+
+    .signal-stamp::before {
+      content: "";
+      position: absolute;
+      inset: 15%;
+      border: 1px solid rgba(0,0,0,0.05);
+      transform: rotate(45deg);
+    }
+
+    .stamp-text {
+      font-family: var(--font-display);
+      font-size: 42px;
+      font-weight: 800;
+      color: var(--jade);
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      z-index: 1;
+    }
+
+    /* Grid layouts */
+    .hero-grid { display: grid; grid-template-columns: 1.6fr 1fr; gap: 24px; }
+    .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+    .triple-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+
+    .stat-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      padding: 16px;
+      border-radius: var(--radius);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .stat-label { font-family: var(--font-mono); font-size: 10px; color: var(--quiet); text-transform: uppercase; }
+    .stat-value { font-family: var(--font-mono); font-size: 28px; font-weight: 500; letter-spacing: -0.02em; }
+    .stat-sub { font-size: 11px; color: var(--muted); }
+
+    /* Charts */
+    .sparkline-box {
+      height: 100px;
+      margin-top: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .ink-path {
+      fill: none;
+      stroke-width: 2.5;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    /* Tables */
+    .table-container { overflow-x: auto; }
+    .dense-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .dense-table th {
+      text-align: left;
+      padding: 12px;
+      font-size: 10px;
+      color: var(--quiet);
+      text-transform: uppercase;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .dense-table td {
+      padding: 12px;
+      border-bottom: 1px solid rgba(0,0,0,0.03);
+      color: var(--muted);
+    }
+
+    .dense-table tr:hover td {
+      background: var(--bg);
+      color: var(--fg);
+    }
+
+    .signal-tag {
+      padding: 4px 10px;
+      border-radius: 20px;
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid transparent;
+    }
+
+    .tag-flat { background: var(--gold-soft); color: var(--gold); border-color: var(--gold); }
+    .tag-up { background: var(--jade-soft); color: var(--jade); border-color: var(--jade); }
+    .tag-down { background: var(--vermillion-soft); color: var(--vermillion); border-color: var(--vermillion); }
+
+    .gain { color: var(--jade); }
+    .loss { color: var(--vermillion); }
+    .warn { color: var(--gold); }
+
+    /* Probabilities */
+    .prob-row {
+      display: grid;
+      grid-template-columns: 60px 1fr 60px;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .prob-bar {
+      height: 8px;
+      background: var(--bg);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+
+    .prob-fill {
+      height: 100%;
+      border-radius: 4px;
+      transition: width 0.3s ease;
+    }
+
+    /* Asset Grid */
+    .asset-grid { display: grid; grid-template-columns: 1fr 1.2fr; gap: 24px; }
+    .detail-item {
+      display: flex;
+      justify-content: space-between;
+      padding: 12px 0;
+      border-bottom: 1px solid rgba(0,0,0,0.05);
+      font-size: 13px;
+    }
+    .detail-item span { color: var(--muted); }
+    .detail-item strong { font-family: var(--font-mono); color: var(--fg); }
+
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect } = React;
+
+    const DATA = {
+      symbol: "BTCUSDT",
+      model: "transformer_full (VSN + Multi-Task)",
+      version: "1.0.0",
+      status: "ready",
+      device: "cuda",
+      lastUpdate: "2026-05-28 14:37:50",
+      stats: {
+        totalCalls: "902",
+        avgLatency: "302.7ms",
+        flatShare: "100.0%",
+        uptime: "22m 52s"
+      },
+      current: {
+        signal: "FLAT",
+        confidence: "44.7%",
+        latency: "310.6ms",
+        forecast: "+31.0166%",
+        ticks: "943",
+        buffer: "100.0%"
+      },
+      probabilities: [
+        { label: "UP", value: 27.9, color: "var(--jade)" },
+        { label: "FLAT", value: 44.7, color: "var(--gold)" },
+        { label: "DOWN", value: 27.4, color: "var(--vermillion)" }
+      ],
+      ledger: [
+        { time: "14:36:17", signal: "FLAT", conf: "44.7%", forecast: "+31.0166%", latency: "310.6ms" },
+        { time: "14:36:15", signal: "FLAT", conf: "44.7%", forecast: "+32.0795%", latency: "124.8ms" },
+        { time: "14:36:14", signal: "FLAT", conf: "44.4%", forecast: "+31.1992%", latency: "334.9ms" },
+        { time: "14:36:12", signal: "FLAT", conf: "44.5%", forecast: "+30.8017%", latency: "292.4ms" },
+        { time: "14:36:11", signal: "FLAT", conf: "44.5%", forecast: "+29.6737%", latency: "168.8ms" },
+        { time: "14:36:10", signal: "FLAT", conf: "44.5%", forecast: "+30.3969%", latency: "317.5ms" }
+      ]
+    };
+
+    const Sparkline = ({ color, points }) => (
+      <div className="sparkline-box">
+        <svg viewBox="0 0 400 100" preserveAspectRatio="none" style={{ width: '100%', height: '100%' }}>
+          <path 
+            className="ink-path" 
+            d={points} 
+            stroke={color} 
+          />
+        </svg>
+      </div>
+    );
+
+    const Overview = () => (
+      <>
+        <div className="hero-grid">
+          <section className="panel">
+            <div className="signal-stage">
+              <div className="signal-stamp">
+                <div className="stamp-text" style={{ color: DATA.current.signal === 'FLAT' ? 'var(--gold)' : 'var(--jade)' }}>
+                  {DATA.current.signal}
+                </div>
+              </div>
+              <div>
+                <p className="eyebrow">AI Market Signal</p>
+                <h2>Mid-price posture is neutral while the model remains fully warmed.</h2>
+                <p style={{ marginTop: '12px', color: 'var(--muted)', lineHeight: '1.6' }}>
+                  Kyoto Transformer architecture blending LOB micro-structure with refined Zen aesthetics. 
+                  Maintaining high-density Wall-Street metrics with meditative clarity.
+                </p>
+                <div className="stat-grid" style={{ marginTop: '32px', gridTemplateColumns: '1fr 1fr' }}>
+                  <div className="stat-box">
+                    <span className="stat-label">Confidence</span>
+                    <strong className="stat-value">{DATA.current.confidence}</strong>
+                    <span className="stat-sub">model certainty</span>
+                  </div>
+                  <div className="stat-box">
+                    <span className="stat-label">Latency</span>
+                    <strong className="stat-value warn">{DATA.current.latency}</strong>
+                    <span className="stat-sub">last inference</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section className="panel">
+            <div className="panel-header">
+              <div>
+                <p className="eyebrow">Distribution</p>
+                <h3>Direction Probabilities</h3>
+              </div>
+              <span className="pill">{DATA.lastUpdate.split(' ')[1]}</span>
+            </div>
+            {DATA.probabilities.map(p => (
+              <div className="prob-row" key={p.label}>
+                <span style={{ color: p.color }}>{p.label}</span>
+                <div className="prob-bar">
+                  <div className="prob-fill" style={{ width: `${p.value}%`, background: p.color }}></div>
+                </div>
+                <span>{p.value}%</span>
+              </div>
+            ))}
+            <div className="status-card" style={{ marginTop: '24px' }}>
+              <div className="status-row"><span className="label">Buffer</span><span className="value">100.0%</span></div>
+              <div className="status-row"><span className="label">Ticks</span><span className="value">943</span></div>
+              <div className="status-row"><span className="label">Device</span><span className="value">cuda</span></div>
+            </div>
+          </section>
+        </div>
+
+        <div className="stat-grid">
+          <div className="stat-box"><span className="stat-label">Total Calls</span><strong className="stat-value">902</strong><span className="stat-sub">0.66/s</span></div>
+          <div className="stat-box"><span className="stat-label">Avg Latency</span><strong className="stat-value warn">302.7ms</strong><span className="stat-sub">observability</span></div>
+          <div className="stat-box"><span className="stat-label">Flat Share</span><strong className="stat-value">100%</strong><span className="stat-sub">current run</span></div>
+          <div className="stat-box"><span className="stat-label">Uptime</span><strong className="stat-value">22m 52s</strong><span className="stat-sub">local api</span></div>
+        </div>
+
+        <div className="triple-grid">
+          <div className="panel">
+            <div className="panel-header"><div><p className="eyebrow">P(UP)</p><h3>Last 100 ticks</h3></div><span className="pill">27.9%</span></div>
+            <Sparkline color="var(--jade)" points="M0 60 C 50 55, 80 40, 120 45 S 180 70, 240 55 S 320 40, 400 50" />
+          </div>
+          <div className="panel">
+            <div className="panel-header"><div><p className="eyebrow">P(DOWN)</p><h3>Last 100 ticks</h3></div><span className="pill">27.4%</span></div>
+            <Sparkline color="var(--vermillion)" points="M0 50 C 40 55, 90 70, 150 60 S 220 40, 300 55 S 360 70, 400 65" />
+          </div>
+          <div className="panel">
+            <div className="panel-header"><div><p className="eyebrow">Latency</p><h3>Inference timing</h3></div><span className="pill">302.7ms</span></div>
+            <Sparkline color="var(--gold)" points="M0 70 L 50 60 L 100 75 L 150 40 L 200 65 L 250 50 L 300 80 L 400 45" />
+          </div>
+        </div>
+      </>
+    );
+
+    const MarketWatch = () => (
+      <section className="panel">
+        <div className="panel-header">
+          <div><p className="eyebrow">Market Intelligence</p><h2>Active Instrument Stream</h2></div>
+          <span className="pill">Live Demo</span>
+        </div>
+        <div className="table-container">
+          <table className="dense-table">
+            <thead>
+              <tr><th>Asset</th><th>Name</th><th>Signal</th><th>Confidence</th><th>Forecast</th><th>Latency</th><th>Status</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>BTCUSDT</strong></td>
+                <td>Bitcoin / USDT</td>
+                <td><span className="signal-tag tag-flat">FLAT</span></td>
+                <td>44.7%</td>
+                <td className="gain">+31.0166%</td>
+                <td className="warn">310.6ms</td>
+                <td>Buffer ready</td>
+              </tr>
+              <tr>
+                <td><strong>USDT</strong></td>
+                <td>Tether (Quote)</td>
+                <td><span>STABLE</span></td>
+                <td>—</td>
+                <td>—</td>
+                <td>—</td>
+                <td>Reference</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    );
+
+    const Ledger = () => (
+      <section className="panel">
+        <div className="panel-header">
+          <div><p className="eyebrow">Prediction Ledger</p><h2>Historical Inference Events</h2></div>
+          <span className="pill">Last 10 Events</span>
+        </div>
+        <div className="table-container">
+          <table className="dense-table">
+            <thead>
+              <tr><th>Time</th><th>Symbol</th><th>Signal</th><th>Confidence</th><th>Forecast</th><th>Latency</th></tr>
+            </thead>
+            <tbody>
+              {DATA.ledger.map((l, i) => (
+                <tr key={i}>
+                  <td>{l.time}</td>
+                  <td><strong>{DATA.symbol}</strong></td>
+                  <td><span className="signal-tag tag-flat">{l.signal}</span></td>
+                  <td>{l.conf}</td>
+                  <td className="gain">{l.forecast}</td>
+                  <td>{l.latency}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    );
+
+    const AssetDetail = () => (
+      <div className="asset-grid">
+        <section className="panel">
+          <p className="eyebrow">Microstructure Detail</p>
+          <h2>{DATA.symbol}</h2>
+          <p style={{ marginTop: '8px', color: 'var(--muted)' }}>Variable Selection Transformer (VST) Multi-task Analysis</p>
+          <div style={{ display: 'grid', placeItems: 'center', height: '300px' }}>
+            <div className="signal-stamp" style={{ width: '220px', height: '220px' }}>
+              <div className="stamp-text">{DATA.current.signal}</div>
+            </div>
+          </div>
+        </section>
+        <section className="panel">
+          <div className="panel-header">
+            <div><p className="eyebrow">Model Configuration</p><h3>{DATA.model}</h3></div>
+            <span className="pill">v{DATA.version}</span>
+          </div>
+          <div className="detail-list">
+            <div className="detail-item"><span>Status</span><strong>{DATA.status}</strong></div>
+            <div className="detail-item"><span>Compute Device</span><strong>{DATA.device}</strong></div>
+            <div className="detail-item"><span>Input Dimension</span><strong>92</strong></div>
+            <div className="detail-item"><span>Sequence Depth</span><strong>100</strong></div>
+            <div className="detail-item"><span>Ticks Captured</span><strong>{DATA.current.ticks}</strong></div>
+            <div className="detail-item"><span>Buffer Stability</span><strong>{DATA.current.buffer}</strong></div>
+            <div className="detail-item"><span>Latest Forecast</span><strong className="gain">{DATA.current.forecast}</strong></div>
+            <div className="detail-item"><span>Inference Path</span><strong>vsn_multitask_core</strong></div>
+          </div>
+        </section>
+      </div>
+    );
+
+    const App = () => {
+      const [screen, setScreen] = useState('overview');
+
+      return (
+        <div className="shell">
+          <aside className="sidebar">
+            <div className="brand">
+              <div className="brand-seal">LOB</div>
+              <div>
+                <h1>Kyoto Transformer</h1>
+                <p>Market Intelligence</p>
+              </div>
+            </div>
+
+            <nav className="nav">
+              <button className={`nav-btn ${screen === 'overview' ? 'active' : ''}`} onClick={() => setScreen('overview')}>
+                Overview <small>01</small>
+              </button>
+              <button className={`nav-btn ${screen === 'market' ? 'active' : ''}`} onClick={() => setScreen('market')}>
+                Market Watch <small>02</small>
+              </button>
+              <button className={`nav-btn ${screen === 'ledger' ? 'active' : ''}`} onClick={() => setScreen('ledger')}>
+                Transactions <small>03</small>
+              </button>
+              <button className={`nav-btn ${screen === 'asset' ? 'active' : ''}`} onClick={() => setScreen('asset')}>
+                Asset Detail <small>04</small>
+              </button>
+            </nav>
+
+            <div className="sidebar-footer">
+              <div className="status-card">
+                <div className="status-row"><span className="label">Stream</span><span className="value"><span className="dot"></span>ACTIVE</span></div>
+                <div className="status-row"><span className="label">Symbol</span><span className="value">BTCUSDT</span></div>
+                <div className="status-row"><span className="label">Model</span><span className="value">ready</span></div>
+              </div>
+            </div>
+          </aside>
+
+          <main className="main">
+            <header className="topbar">
+              <div>
+                <p className="eyebrow">Transformer Inference Engine</p>
+                <p className="top-meta">Local execution at localhost:8000</p>
+              </div>
+              <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                <span className="pill">{DATA.symbol} / USDT</span>
+                <span className="pill">Updated: {DATA.lastUpdate.split(' ')[1]}</span>
+                <button className="btn-primary">Refresh</button>
+              </div>
+            </header>
+
+            {screen === 'overview' && <Overview />}
+            {screen === 'market' && <MarketWatch />}
+            {screen === 'ledger' && <Ledger />}
+            {screen === 'asset' && <AssetDetail />}
+          </main>
+        </div>
+      );
+    };
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
