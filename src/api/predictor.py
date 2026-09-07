@@ -63,8 +63,9 @@ class LOBPredictor:
         """Load the best checkpoint from disk."""
         ckpt_path = Path(checkpoint_path)
 
-        # Fallback chain: SWA -> Best Power -> Full Transformer -> DeepLOB
+        # Fallback chain: FLUX-TFT -> SWA -> Best Power -> Full Transformer -> DeepLOB
         fallbacks = [
+            ("checkpoints/flux_tft_best.pt", 128),
             ("checkpoints/power_model_swa.pt", 92),
             ("checkpoints/power_model_best.pt", 92),
             ("checkpoints/transformer_full_best.pt", 92),
@@ -87,24 +88,27 @@ class LOBPredictor:
                     ckpt = torch.load(path, map_location="cpu", weights_only=False)
                     state_dict = ckpt.get("model_state_dict", ckpt)
 
+                    is_flux_tft = any(
+                        "quantile_head" in k or "dilated_conv" in k
+                        for k in state_dict.keys()
+                    )
                     is_transformer = any(
                         "vsn" in k or "attention" in k
                         for k in state_dict.keys()
                     )
 
-                    if is_transformer:
-                        # Extract saved args for model size if present
-                        d_model = 64
-                        n_heads = 4
-                        if isinstance(ckpt, dict) and "args" in ckpt:
-                            saved_args = ckpt["args"]
-                            d_model = saved_args.get("d_model", 64)
-                            n_heads = saved_args.get("n_heads", 4)
-                            logger.info(f"Detected transformer args in checkpoint: d_model={d_model}, n_heads={n_heads}")
+                    d_model = 64
+                    n_heads = 4
+                    if isinstance(ckpt, dict) and "args" in ckpt:
+                        saved_args = ckpt["args"]
+                        d_model = saved_args.get("d_model", 64)
+                        n_heads = saved_args.get("n_heads", 4)
+                        logger.info(f"Detected model args in checkpoint: d_model={d_model}, n_heads={n_heads}")
 
-                        from models.lob_transformer import LOBTransformer
-                        model = LOBTransformer(
-                            input_dim=92,   # Trained with 92 features
+                    if is_flux_tft:
+                        from models.flux_tft import FluxTFT
+                        model = FluxTFT(
+                            input_dim=dim,
                             d_model=d_model,
                             n_heads=n_heads,
                             lstm_hidden=d_model,
@@ -113,7 +117,20 @@ class LOBPredictor:
                             dropout=0.0,
                             use_vsn=True,
                         )
-                        self.input_dim = 92
+                        self.input_dim = dim
+                    elif is_transformer:
+                        from models.lob_transformer import LOBTransformer
+                        model = LOBTransformer(
+                            input_dim=dim,
+                            d_model=d_model,
+                            n_heads=n_heads,
+                            lstm_hidden=d_model,
+                            lstm_layers=2,
+                            num_classes=3,
+                            dropout=0.0,
+                            use_vsn=True,
+                        )
+                        self.input_dim = dim
                     else:
                         from models.deeplob_mt import DeepLOBMultiTask
                         model = DeepLOBMultiTask(
@@ -122,6 +139,9 @@ class LOBPredictor:
                             dropout=0.0,
                         )
                         self.input_dim = dim
+
+                    # Update buffer shape to match model input dimension
+                    self._buffer = np.zeros((self.sequence_length, self.input_dim), dtype=np.float32)
 
                     model.load_state_dict(state_dict, strict=False)
                     model.eval()
@@ -185,13 +205,28 @@ class LOBPredictor:
         tensor = torch.tensor(self._buffer, dtype=torch.float32).unsqueeze(0).to(self.device)
 
         with torch.no_grad():
-            output = self.model(tensor)
+            output = self.model(tensor, return_gate_weights=True) if hasattr(self.model, "use_vsn") and self.model.use_vsn else self.model(tensor)
 
         # Handle multi-task (dict/tuple) and single-head (tensor) outputs
+        quantiles_pct = None
+        top_feature_indices = None
+
         if isinstance(output, dict):
             logits = output["class_logits"]
             return_pred = output.get("return_pred", torch.zeros(1))
             return_forecast = float(return_pred.squeeze().cpu())
+            quantiles = output.get("quantiles")
+            if quantiles is not None:
+                q_arr = quantiles.squeeze().cpu().numpy()
+                quantiles_pct = {
+                    "q10": round(float(q_arr[0]) * 100, 6),
+                    "q50": round(float(q_arr[1]) * 100, 6),
+                    "q90": round(float(q_arr[2]) * 100, 6),
+                }
+            gate_weights = output.get("gate_weights")
+            if gate_weights is not None:
+                avg_gates = gate_weights.mean(dim=1).squeeze().cpu().numpy()
+                top_feature_indices = [int(i) for i in np.argsort(avg_gates)[-5:][::-1]]
         elif isinstance(output, tuple):
             logits, return_pred = output
             return_forecast = float(return_pred.squeeze().cpu())
@@ -203,10 +238,12 @@ class LOBPredictor:
         pred_class = int(np.argmax(probs))
         direction = LABEL_MAP[pred_class]
         confidence = float(probs[pred_class])
+        is_actionable = bool(confidence >= 0.65 and pred_class != 1)
 
-        return {
+        result_dict = {
             "direction": direction,
             "confidence": round(confidence, 4),
+            "is_actionable": is_actionable,
             "probabilities": {
                 "DOWN": round(float(probs[0]), 4),
                 "FLAT": round(float(probs[1]), 4),
@@ -217,6 +254,12 @@ class LOBPredictor:
             "buffer_ready": self._buffer_ready,
             "ticks_received": self._ticks_received,
         }
+        if quantiles_pct is not None:
+            result_dict["quantiles_pct"] = quantiles_pct
+        if top_feature_indices is not None:
+            result_dict["top_feature_indices"] = top_feature_indices
+
+        return result_dict
 
     def get_status(self) -> dict:
         """Return predictor health status."""

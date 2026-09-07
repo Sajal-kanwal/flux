@@ -122,6 +122,9 @@ class PredictionResponse(BaseModel):
     latency_ms: float
     timestamp_ms: int
     symbol: str
+    quantiles_pct: dict[str, float] | None = None
+    is_actionable: bool | None = None
+    top_feature_indices: list[int] | None = None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
